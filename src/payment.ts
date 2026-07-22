@@ -45,7 +45,7 @@ export interface PreparedOrder {
 
 /** Steps 1–2: mint a payment session for a (server-synced) cart. Throws if a payment is already pending. */
 export async function prepareOrder(cartId: string): Promise<PreparedOrder> {
-  const co = await request<any>(`/createOrder/${cartId}`, { authed: true });
+  const co = await request<any>(`/createOrder/${encodeURIComponent(cartId)}`, { authed: true });
   const pasToken = co?.response?.access_token;
   const orderHash = co?.orderHash;
   if (!pasToken) {

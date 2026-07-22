@@ -61,7 +61,7 @@ function tool<S extends z.ZodRawShape>(
     } catch (err) {
       const msg =
         err instanceof BlinkitError
-          ? `${err.message}${err.body ? ` :: ${JSON.stringify(err.body)}` : ""}`
+          ? `[${err.status}] ${err.message}`
           : err instanceof Error
             ? err.message
             : String(err);
@@ -86,14 +86,14 @@ tool("blinkit_login_status", "Show whether a user is logged in and the saved loc
 tool(
   "blinkit_send_otp",
   "Send a login OTP to a phone number (headless, no browser). Step 1 of login.",
-  { phone: z.string().describe("10-digit Indian mobile number, e.g. 9876543210") },
+  { phone: z.string().regex(/^\d{10}$/).describe("10-digit Indian mobile number, e.g. 9876543210") },
   ({ phone }) => sendOtp(phone),
 );
 
 tool(
   "blinkit_verify_otp",
   "Verify the OTP and persist the access_token. Step 2 of login. NOTE: a wrong code returns ok:false even though Blinkit reports success.",
-  { phone: z.string(), code: z.string().describe("OTP received via SMS") },
+  { phone: z.string().regex(/^\d{10}$/), code: z.string().describe("OTP received via SMS") },
   ({ phone, code }) => verifyOtp(phone, code),
 );
 
@@ -270,26 +270,63 @@ tool(
 
 /* ----------------------------- Payment (headless UPI via zpaykit) ----------------------------- */
 
+/**
+ * Hard spend cap in rupees, read from BLINKIT_MAX_RUPEES (default 2000, also used when the env var
+ * is unset or not a positive finite number). A UPI charge is never previewed-as-ok or initiated
+ * above this ceiling.
+ */
+function maxRupees(): number {
+  const n = Number(process.env.BLINKIT_MAX_RUPEES);
+  return Number.isFinite(n) && n > 0 ? n : 2000;
+}
+
 tool(
   "blinkit_prepare_order",
-  "Mint a payment session for a server-synced cart (createOrder + zomato_payment_hash). Returns PAS token, orderId, payable amount. Fails if the order already has a pending payment.",
-  { cart_id: z.string().describe("the server cart id (from the web cart / checkout)") },
-  ({ cart_id }) => prepareOrder(cart_id),
+  "Mint a payment session for a server-synced cart (createOrder + zomato_payment_hash). Returns the server cart id, order id, and payable amount. Fails if the order already has a pending payment.",
+  { cart_id: z.string().regex(/^\d+$/).describe("the server cart id (from the web cart / checkout)") },
+  async ({ cart_id }) => {
+    const order = await prepareOrder(cart_id);
+    return {
+      cartId: order.cartId,
+      orderId: order.orderId,
+      payable: order.payable,
+      note: "Pay with blinkit_pay_upi (previews the amount; only charges when called with confirm:true).",
+    };
+  },
 );
 
 tool(
   "blinkit_pay_upi",
-  "Initiate UPI payment on a prepared order via Zomato zpaykit. method 'qr' returns a upi://pay intent link to open on the phone; method 'collect' attempts to push a collect request to the given VPA (PhonePe). Then poll status.",
+  "Preview or pay a prepared order via Zomato zpaykit UPI. With confirm:false (the default) it prepares the order and returns the payable amount for review — NO payment is initiated. With confirm:true it initiates payment: method 'qr' returns a upi://pay intent link to open on the phone; method 'collect' attempts to push a collect request to the given VPA (PhonePe). Every charge is capped by BLINKIT_MAX_RUPEES (default ₹2000).",
   {
-    cart_id: z.string(),
+    cart_id: z.string().regex(/^\d+$/),
     method: z.enum(["qr", "collect"]).default("qr"),
-    vpa: z.string().optional().describe("payer UPI id for collect, e.g. name@ybl"),
+    vpa: z.string().regex(/^[\w.\-]{2,256}@[a-zA-Z]{2,64}$/).optional().describe("payer UPI id for collect, e.g. name@ybl"),
     wait: z.boolean().default(false).describe("if true, poll verifyPaymentStatus until terminal"),
+    confirm: z.boolean().default(false).describe("must be true to actually initiate payment; false (default) only previews the payable amount"),
   },
-  async ({ cart_id, method, vpa, wait }) => {
+  async ({ cart_id, method, vpa, wait, confirm }) => {
+    // Hard spend cap (rupees): enforced on BOTH the preview and the confirmed path.
+    const cap = maxRupees();
+    // prepareOrder mints the order server-side and yields the real payable amount.
+    const order = await prepareOrder(cart_id);
+    if (order.payable > cap) {
+      throw new Error(
+        `Payable ₹${order.payable} exceeds the spend cap of ₹${cap}. ` +
+          `Raise BLINKIT_MAX_RUPEES above ₹${order.payable} to proceed.`,
+      );
+    }
+    // Confirmation gate: without confirm:true we never call initUpiPayment (no charge).
+    if (!confirm) {
+      return {
+        needs_confirmation: true,
+        orderId: order.orderId,
+        payable: order.payable,
+        message: `Re-call blinkit_pay_upi with confirm:true to pay ₹${order.payable}.`,
+      };
+    }
     const phone = await userPhone();
     if (!phone) throw new Error("No phone on file; set BLINKIT_PHONE or log in again.");
-    const order = await prepareOrder(cart_id);
     const { result, client } = await initUpiPayment(order, phone, { method, vpa });
     await notify(
       "info",
@@ -318,7 +355,7 @@ tool(
 tool(
   "blinkit_payment_status",
   "Check the status of the last (or a specific) in-flight UPI payment without re-initiating it. Returns pending / success / failed.",
-  { cart_id: z.string().optional().describe("optional; defaults to the most recent payment") },
+  { cart_id: z.string().regex(/^\d+$/).optional().describe("optional; defaults to the most recent payment") },
   async ({ cart_id }) => {
     const r = await checkPaymentStatus(cart_id);
     await notify("info", `Payment status for order ${r.order_id ?? "?"}: ${r.status}.`);
