@@ -159,8 +159,12 @@ export interface CartView {
  */
 export async function computeCart(items: CartItem[]): Promise<CartView> {
   await ensureAuthKey();
+  // Pricing the working cart is a device-level operation; keeping it
+  // unauthenticated isolates it from the user's real account cart (which is
+  // only engaged in prepareCheckout/checkout).
   const res = await request<any>("/v5/carts", {
     method: "POST",
+    authed: false,
     json: { items, promo_codes: [""] },
   });
   const cart = res?.cart_data ?? {};
