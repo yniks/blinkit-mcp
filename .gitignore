@@ -6,3 +6,10 @@ dist/
 session.json
 .blinkit-mcp/
 .claude/
+
+# local env / secrets and on-disk state caches — never commit
+.env
+.env.*
+cart.json
+staples.json
+payment.json

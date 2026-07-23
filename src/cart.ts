@@ -62,6 +62,11 @@ export async function removeItem(productId: number): Promise<CartView & { lines:
   let cart = await load();
   cart = cart.filter((c) => c.product_id !== productId);
   await save(cart);
+  // An empty working cart must never be priced against the server (that would
+  // POST an empty item list). Return an empty view without a network call.
+  if (cart.length === 0) {
+    return { items: 0, requires_login: false, lines: [] };
+  }
   const view = await computeCart(cart);
   return { ...view, lines: cart };
 }
@@ -72,6 +77,11 @@ export async function clearCart(): Promise<void> {
 
 export async function viewCart(): Promise<CartView & { lines: CartItem[] }> {
   const cart = await load();
+  // Skip the pricing call entirely for an empty working cart so we never POST
+  // an empty item list to the server.
+  if (cart.length === 0) {
+    return { items: 0, requires_login: false, lines: [] };
+  }
   const view = await computeCart(cart);
   return { ...view, lines: cart };
 }

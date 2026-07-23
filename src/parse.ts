@@ -53,6 +53,14 @@ function textOf(v: unknown): string | undefined {
 }
 
 /**
+ * Hard cap on how deep the SDUI walkers descend. These trees are entirely
+ * server-controlled; without a bound, a deeply nested (or maliciously huge)
+ * response could overflow the stack and crash the MCP process. Branches deeper
+ * than this are skipped gracefully rather than throwing.
+ */
+const MAX_DEPTH = 64;
+
+/**
  * Walk an arbitrary SDUI tree and collect every node that looks like a product
  * (has a product_id and an add-to-cart action / cart_item). Deduped by id.
  */
@@ -60,13 +68,14 @@ export function extractProducts(root: unknown): Product[] {
   const out = new Map<number, Product>();
   const seen = new Set<unknown>();
 
-  const visit = (node: unknown): void => {
+  const visit = (node: unknown, depth: number): void => {
+    if (depth > MAX_DEPTH) return;
     if (!node || typeof node !== "object") return;
     if (seen.has(node)) return;
     seen.add(node);
 
     if (Array.isArray(node)) {
-      node.forEach(visit);
+      node.forEach((child) => visit(child, depth + 1));
       return;
     }
 
@@ -108,10 +117,10 @@ export function extractProducts(root: unknown): Product[] {
       out.set(pid, product);
     }
 
-    for (const key of Object.keys(obj)) visit(obj[key]);
+    for (const key of Object.keys(obj)) visit(obj[key], depth + 1);
   };
 
-  visit(root);
+  visit(root, 0);
   return [...out.values()].filter((p) => p.name);
 }
 
@@ -138,10 +147,11 @@ export function extractOrders(root: unknown): OrderSummary[] {
   const orders: OrderSummary[] = [];
   const seen = new Set<unknown>();
 
-  const visit = (node: unknown): void => {
+  const visit = (node: unknown, depth: number): void => {
+    if (depth > MAX_DEPTH) return;
     if (!node || typeof node !== "object" || seen.has(node)) return;
     seen.add(node);
-    if (Array.isArray(node)) return node.forEach(visit);
+    if (Array.isArray(node)) return node.forEach((child) => visit(child, depth + 1));
     const obj = node as Record<string, any>;
 
     if (obj.widget_type === "order_history_container_vr") {
@@ -151,9 +161,10 @@ export function extractOrders(root: unknown): OrderSummary[] {
       let total: number | undefined;
       let placedAt: string | undefined;
 
-      const inner = (n: unknown): void => {
+      const inner = (n: unknown, d: number): void => {
+        if (d > MAX_DEPTH) return;
         if (!n || typeof n !== "object") return;
-        if (Array.isArray(n)) return n.forEach(inner);
+        if (Array.isArray(n)) return n.forEach((child) => inner(child, d + 1));
         const o = n as Record<string, any>;
         const acc = o?.image?.accessibility_text?.text;
         if (typeof acc === "string") names.push(acc);
@@ -164,9 +175,9 @@ export function extractOrders(root: unknown): OrderSummary[] {
         for (const dl of [o?.click_action?.blinkit_deeplink?.url, o?.bottom_button?.click_action?.blinkit_deeplink?.url]) {
           parseReorderIds(dl).forEach((id) => ids.add(id));
         }
-        for (const k of Object.keys(o)) inner(o[k]);
+        for (const k of Object.keys(o)) inner(o[k], d + 1);
       };
-      inner(obj);
+      inner(obj, depth);
 
       orders.push({
         order_id: common.order_id,
@@ -180,9 +191,9 @@ export function extractOrders(root: unknown): OrderSummary[] {
       return; // don't descend again
     }
 
-    for (const k of Object.keys(obj)) visit(obj[k]);
+    for (const k of Object.keys(obj)) visit(obj[k], depth + 1);
   };
 
-  visit(root);
+  visit(root, 0);
   return orders;
 }

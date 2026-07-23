@@ -2,6 +2,12 @@ import { Impit } from "impit";
 import { loadSession, updateSession, type Session } from "./session.js";
 
 const BASE = "https://blinkit.com";
+/**
+ * Host every request must resolve to. Derived from BASE (never hardcoded) so it
+ * can't drift. `request()` attaches the account access_token/auth_key to every
+ * call, so a URL that resolved to any other host would leak those secrets.
+ */
+const BASE_HOST = new URL(BASE).host;
 
 /**
  * Blinkit is behind Cloudflare bot-management that blocks clients whose TLS
@@ -61,6 +67,12 @@ interface RequestOpts {
 
 function buildUrl(path: string, query?: RequestOpts["query"]): string {
   const url = new URL(path.startsWith("http") ? path : BASE + path);
+  // Defense-in-depth: refuse to build a URL for any other host. Every request
+  // carries the account access_token/auth_key, so an off-host absolute path
+  // would ship those secrets to a third party.
+  if (url.host !== BASE_HOST) {
+    throw new Error(`Refusing off-host request to "${url.host}" (expected "${BASE_HOST}")`);
+  }
   if (query) {
     for (const [k, v] of Object.entries(query)) {
       if (v !== undefined) url.searchParams.set(k, String(v));
