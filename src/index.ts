@@ -17,6 +17,7 @@ import {
   getHomeFeed,
   orderCount,
   orderHistory,
+  orderDetails,
   getAddresses,
   prepareCheckout,
 } from "./api.js";
@@ -335,6 +336,16 @@ tool(
   "Recent orders with totals, status, item names, and reorder product ids. Requires login.",
   {},
   () => orderHistory(),
+);
+
+tool(
+  "blinkit_order_details",
+  "Itemized bill for one order: per-item name, quantity, unit price, line total, plus bill breakdown (item total / delivery / payable). Requires login. Pass order_id and cart_id from blinkit_order_history.",
+  {
+    order_id: z.string().describe("Blinkit order id from blinkit_order_history"),
+    cart_id: z.string().optional().describe("Cart id from blinkit_order_history (recommended)"),
+  },
+  ({ order_id, cart_id }) => orderDetails(order_id, cart_id),
 );
 
 /* ----------------------------- Boot ----------------------------- */

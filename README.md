@@ -46,7 +46,7 @@ State is stored in `~/.blinkit-mcp/`:
 **Cart** — `blinkit_add_to_cart`, `blinkit_remove_from_cart`, `blinkit_view_cart`, `blinkit_clear_cart`
 **Reorder** — `blinkit_quick_reorder`, `blinkit_list_staples`, `blinkit_set_staple`
 **Checkout/pay** — `blinkit_get_addresses`, `blinkit_checkout`, `blinkit_prepare_order`, `blinkit_pay_upi`, `blinkit_payment_status`
-**Orders** — `blinkit_order_count`, `blinkit_order_history`
+**Orders** — `blinkit_order_count`, `blinkit_order_history`, `blinkit_order_details`
 
 ### Typical flow (fully headless; only PhonePe approval is manual)
 

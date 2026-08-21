@@ -133,6 +133,34 @@ export interface OrderSummary {
   reorder_product_ids: number[];
 }
 
+export interface OrderLineItem {
+  product_id?: number;
+  name: string;
+  quantity?: number;
+  unit?: string;
+  unit_price?: number;
+  mrp?: number;
+  line_total?: number;
+}
+
+export interface OrderBill {
+  item_total?: number;
+  delivery_charge?: number;
+  handling_charge?: number;
+  discount?: number;
+  total_mrp?: number;
+  payable?: number;
+}
+
+export interface OrderDetails {
+  order_id?: string;
+  cart_id?: string;
+  status?: string;
+  placed_at?: string;
+  items: OrderLineItem[];
+  bill: OrderBill;
+}
+
 /** Extract order summaries from /v1/layout/order_history SDUI. */
 export function extractOrders(root: unknown): OrderSummary[] {
   const orders: OrderSummary[] = [];
@@ -170,7 +198,9 @@ export function extractOrders(root: unknown): OrderSummary[] {
 
       orders.push({
         order_id: common.order_id,
-        cart_id: common.deeplink?.match(/cart_id=(\d+)/)?.[1],
+        cart_id:
+          common.deeplink?.match(/cart_id=(\d+)/)?.[1] ||
+          (common.cart_id != null ? String(common.cart_id) : undefined),
         total,
         placed_at: placedAt,
         status: common.order_status,
@@ -185,4 +215,125 @@ export function extractOrders(root: unknown): OrderSummary[] {
 
   visit(root);
   return orders;
+}
+
+function rupees(s: string): number[] {
+  const out: number[] = [];
+  const re = /₹\s*([\d,]+(?:\.\d+)?)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s))) {
+    const n = Number(m[1].replace(/,/g, ""));
+    if (Number.isFinite(n)) out.push(n);
+  }
+  return out;
+}
+
+function parseUnitQty(s: string | undefined): { unit?: string; quantity?: number } {
+  if (!s) return {};
+  const m = s.trim().match(/^(.*?)\s+x\s+(\d+)\s*$/i);
+  if (!m) return {};
+  return { unit: m[1].trim() || undefined, quantity: Number(m[2]) };
+}
+
+/**
+ * Walk /v1/layout/order_details_v2 SDUI.
+ * Live shape (2026-08): line widgets `z_v3_image_text_snippet_type_30`
+ * (title + "50 g x 1" + markdown ₹MRP/₹paid) and bill rows `cart_bill_item`.
+ */
+export function extractOrderDetails(
+  root: unknown,
+  ids: { order_id?: string; cart_id?: string } = {},
+): OrderDetails {
+  const items = new Map<string, OrderLineItem>();
+  const seen = new Set<unknown>();
+  const bill: OrderBill = {};
+  let status: string | undefined;
+  let placedAt: string | undefined;
+  let orderId = ids.order_id;
+  let cartId = ids.cart_id;
+
+  const addItem = (item: OrderLineItem): void => {
+    if (!item.name && item.product_id == null) return;
+    const key = String(item.product_id ?? item.name);
+    const prev = items.get(key);
+    items.set(key, prev ? { ...prev, ...item, name: item.name || prev.name } : item);
+  };
+
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) return node.forEach(visit);
+    const obj = node as Record<string, any>;
+
+    const common = obj?.tracking?.common_attributes;
+    if (common && typeof common === "object") {
+      orderId = orderId || (common.order_id != null ? String(common.order_id) : undefined);
+      cartId = cartId || (common.cart_id != null ? String(common.cart_id) : undefined);
+      status = status || common.order_status;
+    }
+
+    const data = obj.data && typeof obj.data === "object" ? obj.data : obj;
+    const productId = asNum(common?.product_id ?? data.product_id ?? obj.product_id);
+    const qtyFromFields = parseUnitQty(textOf(data.subtitle1));
+    const name = textOf(data.title);
+    const priceBits = rupees(textOf(data.subtitle3) ?? "");
+
+    if (productId != null && name && qtyFromFields.quantity != null) {
+      const line_total = priceBits.at(-1);
+      const mrp = priceBits.length > 1 ? priceBits[0] : undefined;
+      const quantity = qtyFromFields.quantity;
+      addItem({
+        product_id: productId,
+        name,
+        quantity,
+        unit: qtyFromFields.unit,
+        mrp,
+        line_total,
+        unit_price:
+          line_total != null && quantity ? Math.round((line_total / quantity) * 100) / 100 : line_total,
+      });
+    }
+
+    const cartItem = obj?.atc_action?.add_to_cart?.cart_item ?? obj?.cart_item;
+    if (cartItem && typeof cartItem === "object") {
+      const quantity = asNum(cartItem.quantity);
+      const unit_price = asNum(cartItem.price);
+      addItem({
+        product_id: asNum(cartItem.product_id),
+        name: cartItem.product_name || cartItem.display_name || cartItem.name || "",
+        quantity,
+        unit: cartItem.unit,
+        unit_price,
+        mrp: asNum(cartItem.mrp),
+        line_total: quantity != null && unit_price != null ? quantity * unit_price : undefined,
+      });
+    }
+
+    const label = (textOf(data.left_header) ?? "").toLowerCase();
+    const rawRight = textOf(data.right_header) ?? "";
+    if (label && rawRight) {
+      const amount = /free/i.test(rawRight) ? 0 : rupees(rawRight)[0] ?? asNum(rawRight);
+      if (label === "mrp") bill.total_mrp = amount;
+      else if (label.includes("discount")) bill.discount = amount;
+      else if (label.includes("item total")) bill.item_total = amount;
+      else if (label.includes("handling")) bill.handling_charge = amount;
+      else if (label.includes("delivery")) bill.delivery_charge = amount;
+      else if (label.includes("bill total") || label === "to pay") bill.payable = amount;
+    }
+
+    const ts = textOf(data.subtitle1) || textOf(data.subtitle2) || textOf(obj.subtitle);
+    if (ts && /arrived|placed/i.test(ts) && !placedAt) placedAt = ts;
+
+    for (const k of Object.keys(obj)) visit(obj[k]);
+  };
+
+  visit(root);
+  return {
+    order_id: orderId,
+    cart_id: cartId,
+    status,
+    placed_at: placedAt,
+    items: [...items.values()],
+    bill,
+  };
 }

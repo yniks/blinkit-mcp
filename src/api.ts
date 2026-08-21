@@ -1,6 +1,13 @@
 import { request, ensureAuthKey, BlinkitError } from "./client.js";
 import { loadSession, updateSession } from "./session.js";
-import { extractProducts, extractOrders, type Product, type CartItem } from "./parse.js";
+import {
+  extractProducts,
+  extractOrders,
+  extractOrderDetails,
+  type Product,
+  type CartItem,
+  type OrderDetails,
+} from "./parse.js";
 
 /* ----------------------------- Auth / login ----------------------------- */
 
@@ -243,4 +250,21 @@ export async function orderHistory() {
   await ensureAuthKey();
   const res = await request<any>("/v1/layout/order_history", { method: "POST", authed: true });
   return extractOrders(res);
+}
+
+/**
+ * Itemized bill for one past order. Web widgetized pages call
+ * `POST /v1/layout/{layoutId}` with layoutId `order_details_v2` (from
+ * `grofers://widgetized/order_details_v2?order_id=&cart_id=`). Desktop
+ * falls back to `GET /layout/order_details_v2`.
+ */
+export async function orderDetails(orderId: string, cartId?: string): Promise<OrderDetails> {
+  await ensureAuthKey();
+  const res = await request<any>("/v1/layout/order_details_v2", {
+    method: "POST",
+    authed: true,
+    query: { order_id: orderId, cart_id: cartId },
+    json: {},
+  });
+  return extractOrderDetails(res, { order_id: orderId, cart_id: cartId });
 }

@@ -266,7 +266,12 @@ Browser is invoked **only** by a separate, optional `capture_token` dev script �
 - [x] Authed: **address list** — `GET /v4/address?cur_lat=&cur_lon=` (loads at checkout)
 - [x] Authed: **checkout / order creation** — captured (see §8 below)
 - [x] **Payment** — captured: delegated to Zomato **zpaykit** (cross-origin iframe). See §8.
-- [ ] Authed: **order detail** `order_details_v2` (open a past order)
+- [x] Authed: **order detail** `order_details_v2` — web widgetized BFF is
+  `POST /v1/layout/{layoutId}` with `layoutId=order_details_v2` (deeplink
+  `grofers://widgetized/order_details_v2?order_id=&cart_id=`). Desktop fallback
+  `GET /layout/order_details_v2?template_version=9`. Implemented as
+  `blinkit_order_details`. Parser walks SDUI for `cart_item` / qty+price lines
+  and `bill_details`.
 
 ## 8. Checkout & payment flow (VERIFIED via one live drive)
 
